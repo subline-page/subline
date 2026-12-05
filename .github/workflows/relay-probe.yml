@@ -1,0 +1,99 @@
+# Subline relay probe: is the relay up, and does its AI answer?
+#
+# Runs every 5 minutes on GitHub, outside Cloudflare, so it still works when
+# the relay (the only thing that mails the owner) is down.
+#
+# Each run asks https://relay.subline.page/v1/health up to 3 times, 20 s apart
+# (one bad try can be the runner's own network). Any good try: the run is green.
+# All 3 bad: the run is RED with "Subline relay down: <part> <why>", and GitHub
+# mails the account that last changed this file's schedule (subline-page).
+#
+# /v1/health answers 200 {ok:true, provider} or 503 {ok:false, part, why}.
+# A relay without /v1/health (an older deploy) answers its own JSON 404
+# {"ok":false,"error":"not found"}: that proves the relay runs, so it passes
+# with a warning (reachability only, the AI is not checked).
+#
+# Keepalive: GitHub turns off the schedule of a public repository after 60 days
+# with no activity. When main's newest commit is 45+ days old, this run adds a
+# one-line commit to .github/keepalive (no mail, no other change). If that fails
+# with under 6 days left, the run goes red so the owner hears before the probe stops.
+name: relay-probe
+
+on:
+  schedule:
+    - cron: "3-58/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Ask the relay
+        env:
+          URL: https://relay.subline.page/v1/health
+        run: |
+          set -u +e +o pipefail
+          fail_part=""; fail_why=""
+          for try in 1 2 3; do
+            [ "$try" -gt 1 ] && sleep 20
+            rm -f body.json curl.err
+            code=$(curl -sS -m 30 -o body.json -w '%{http_code}' -H 'user-agent: subline-relay-probe' "$URL" 2>curl.err) || true
+            body=$(head -c 400 body.json 2>/dev/null || true)
+            echo "try $try: HTTP $code $body"
+            if [ "$code" = "200" ] && jq -e '.ok == true' body.json >/dev/null 2>&1; then
+              if jq -e '.model == "checking"' body.json >/dev/null 2>&1; then
+                fail_part="model"; fail_why="the model check did not finish"
+                continue
+              fi
+              provider=$(jq -r '.provider // "?"' body.json)
+              if jq -e '.fallbackUsed == true' body.json >/dev/null 2>&1; then
+                echo "::warning title=Subline relay degraded::the primary AI failed ($(jq -r '.primary // "?"' body.json)); $provider answered"
+              fi
+              echo "Subline relay up: $provider answered (try $try)" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$code" = "404" ] && jq -e '.ok == false and .error == "not found"' body.json >/dev/null 2>&1; then
+              echo "::warning title=Subline relay probe::the relay has no /v1/health yet (older deploy): reachability only, the AI is not checked"
+              echo "Subline relay reachable (no /v1/health yet), try $try" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$code" = "503" ] && jq -e '.ok == false and (.part | type == "string")' body.json >/dev/null 2>&1; then
+              fail_part=$(jq -r '.part' body.json | tr -cd 'a-z' | head -c 20)
+              fail_why=$(jq -r '.why // "?"' body.json | tr -cd 'A-Za-z0-9 ;:._-' | head -c 120)
+            elif [ "$code" = "000" ]; then
+              fail_part="relay"; fail_why="no answer: $(tr -cd 'A-Za-z0-9 ():._-' < curl.err | head -c 120)"
+            else
+              fail_part="relay"; fail_why="HTTP $code"
+            fi
+          done
+          echo "::error title=Subline relay down::Subline relay down: $fail_part $fail_why"
+          echo "Subline relay down: $fail_part $fail_why (3 tries, 20 s apart)" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Keep the schedule alive
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u +o pipefail
+          last=$(gh api "repos/$REPO/commits/main" --jq '.commit.committer.date' 2>/dev/null) || { echo "::warning::could not read main's last commit"; exit 0; }
+          age_days=$(jq -nr --arg d "$last" '(now - ($d | fromdateiso8601)) / 86400 | floor' 2>/dev/null || true)
+          [[ "$age_days" =~ ^[0-9]+$ ]] || { echo "::warning::could not read the date of main's last commit ($last)"; exit 0; }
+          echo "main's newest commit: $last ($age_days days old)"
+          [ "$age_days" -lt 45 ] && exit 0
+          sha=$(gh api "repos/$REPO/contents/.github/keepalive?ref=main" --jq '.sha' 2>/dev/null || true)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || sha=""
+          content=$(printf 'relay-probe keepalive %s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" | base64 | tr -d '\n')
+          if gh api -X PUT "repos/$REPO/contents/.github/keepalive" -f message="relay-probe: keep the schedule alive" -f content="$content" -f branch=main ${sha:+-f sha="$sha"} >/dev/null; then
+            echo "keepalive commit added"
+          elif [ "$age_days" -ge 54 ]; then
+            echo "::error title=Subline probe keepalive failed::main is $age_days days old; GitHub stops this probe at 60. Push any commit to main of subline-page/subline."
+            exit 1
+          else
+            echo "::warning::keepalive commit failed; tries again next run"
+          fi
