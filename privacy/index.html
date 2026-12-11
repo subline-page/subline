@@ -744,7 +744,16 @@ table.rt caption{caption-side:top;text-align:left;font-weight:600;padding:0 0 10
   <li>It checks at most every 5 minutes, or sooner when Subline is broken or missing, or when Subline inside Discord asks (see below).</li>
   <li>If there is a newer version, it downloads it from GitHub. It accepts only GitHub addresses. It checks the file's size and SHA-256 before use.</li>
   <li>These requests carry no install id, no code and no custom headers. GitHub sees your IP address.</li>
-  <li>The helper never contacts the relay.</li>
+  <li>Apart from the guard report below, the helper never contacts the relay.</li>
+</ul>
+
+<h3 id="guard">Is Subline still in Discord? (the guard report, 0.2.15)</h3>
+<ul>
+  <li>The helper tells the relay (<code>/v1/guard</code>) whether the Discord on your computer runs with Subline. It sends when that changes, after it repaired Discord, and once a day. At most one report every 10 minutes and 48 a day.</li>
+  <li>A report holds: a random id the helper made for itself (scrambled), the scrambled form of your install id that the relay already uses, your system (Mac or Windows), the Subline app version, and for each Discord its channel (Stable, PTB or Canary), its version, and a short state such as <code>ok</code>, <code>repaired</code> or <code>repair-failed</code> with a short reason code (for example <code>IO_ERROR</code>), and since when.</li>
+  <li>It never holds a folder path, your computer user name, an error text, a code or your Discord account. The relay refuses any report that holds more.</li>
+  <li>The relay keeps the newest report per computer. It deletes one that was not updated for 30 days. The owner sees broken computers on his owner page; a computer broken for more than 6 hours can reach him by email, without any id but the helper's own random one.</li>
+  <li>The relay limits reports per address with a keyed hash of a shortened IP address, as for other requests. It does not store the IP address.</li>
 </ul>
 
 <h3 id="update-discord">Update checks (Subline inside Discord)</h3>
@@ -752,7 +761,7 @@ table.rt caption{caption-side:top;text-align:left;font-weight:600;padding:0 0 10
   <li>While the Discord app is open, Subline downloads the same release file from GitHub: one minute after it starts, then every 5 minutes.</li>
   <li>This request carries no install id, no code and no custom headers. GitHub sees your IP address.</li>
   <li>If the file names a newer Subline that is not on your computer yet, Subline clears the helper's last check time in <code>helper-state.json</code> and starts the helper now. On Mac it uses <code>launchctl</code>, on Windows the Task Scheduler. The helper then downloads and installs the update as above.</li>
-  <li>Subline inside Discord downloads nothing else from GitHub.</li>
+  <li>Old Subline apps (0.2.12 to 0.2.14) cannot update themselves. On those computers only, Subline inside Discord downloads the new Subline app from GitHub once (it accepts only GitHub addresses and checks size and SHA-256). On Mac it places a checked copy in Subline's own folder and points the helper at it; that copy then updates your Subline app. On Windows it runs the Subline installer silently. Apart from this, Subline inside Discord downloads nothing else from GitHub.</li>
   <li>The browser add-on does not do this.</li>
 </ul>
 
